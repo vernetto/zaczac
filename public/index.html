@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ZacZac: automatic video montage, free and with no watermark</title>
+<meta name="description" content="Pick your clips and photos: ZacZac finds the best moments, cuts them to the beat and gives you the finished video. On your device, free, open source, no logo.">
+<meta name="theme-color" content="#2333d9">
+<meta property="og:title" content="ZacZac">
+<meta property="og:description" content="Your videos, edited by themselves. Free, open source, no logo, nothing uploaded.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://zaczac.pages.dev/icons/icon-512.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preload" href="fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body data-screen="home">
+<svg hidden>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-fwd" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8.5 6v12M15.5 6v12" stroke-width="3.4"/></symbol>
+  <symbol id="i-dice" viewBox="0 0 24 24"><path d="M4 7h3.5c5 0 4.500 10 9.500 10H20M4 17h3.500c1.600 0 2.600-1 3.300-2.400M13.200 9.400C13.900 8 15 7 17 7h3M17.500 4.500L20 7l-2.500 2.500M17.500 14.500L20 17l-2.500 2.500"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M9 17.500V6l10-2v11.500"/><circle cx="6.500" cy="17.500" r="2.500"/><circle cx="16.500" cy="15.500" r="2.500"/></symbol>
+  <symbol id="i-drop" viewBox="0 0 24 24"><path d="M12 4c3.500 4.200 6 7 6 10a6 6 0 01-12 0c0-3 2.500-5.800 6-10z"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.500 5L4.500 9l4 4M5 9h9a5.500 5.500 0 010 11h-3"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M20 11a8 8 0 00-14.300-4M4 4v4h4M4 13a8 8 0 0014.300 4M20 20v-4h-4"/></symbol>
+  <symbol id="i-bin" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.500h6V7M6.500 7l1 12.500h9l1-12.500"/></symbol>
+  <symbol id="i-less" viewBox="0 0 24 24"><path d="M3 12h6M21 12h-6M6.500 8.500L10 12l-3.500 3.500M17.500 8.500L14 12l3.500 3.500"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M3 12h18M6.500 8.500L3 12l3.500 3.500M17.500 8.500L21 12l-3.500 3.500"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V4M8 7.500L12 3.500l4 4M6 11H5v9h14v-9h-1"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M8 11.500l4 4 4-4M5 20h14"/></symbol>
+</svg>
+<input type="file" id="files" accept="video/*,image/*" multiple class="hidden-input" tabindex="-1" aria-hidden="true">
+<input type="file" id="songfile" accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac" class="hidden-input" tabindex="-1" aria-hidden="true">
+
+<main id="home" class="screen">
+  <header class="homebar">
+    <button class="plain" id="about" data-t="about"></button>
+    <span class="langs" role="group" data-label="lang"><button data-lang="it" lang="it" aria-label="Italiano">IT</button><button data-lang="en" lang="en" aria-label="English">EN</button></span>
+  </header>
+  <div class="hero">
+    <h1 class="wordmark" aria-label="ZacZac"><span aria-hidden="true">zac<br>zac</span><span aria-hidden="true">zac<br>zac</span></h1>
+    <p class="tagline" data-t="tagline"></p>
+    <p class="pitch" data-t="pitch"></p>
+  </div>
+  <div class="homefoot">
+    <p class="warn" id="nosave" data-t="noSave" hidden></p>
+    <button class="big" id="pick"><svg><use href="#i-plus"/></svg><span data-t="pick"></span></button>
+    <ul class="promises"><li data-t="p1"></li><li data-t="p2"></li><li data-t="p3"></li></ul>
+  </div>
+</main>
+
+<main id="setup" class="screen">
+  <header class="bar"><button class="icon" id="setupback" data-label="back"><svg><use href="#i-back"/></svg></button><h2 class="mini">zaczac</h2><span class="icon"></span></header>
+  <div class="scroll">
+    <section aria-labelledby="h-mat"><h3 id="h-mat"><span data-t="material"></span> <span id="count" class="soft"></span></h3><div id="grid" class="grid"></div></section>
+    <section aria-labelledby="h-style"><h3 id="h-style" data-t="style"></h3><div id="styles" class="styles" role="radiogroup" aria-labelledby="h-style"></div></section>
+    <div class="pair">
+      <section aria-labelledby="h-len"><h3 id="h-len" data-t="length"></h3><div id="lengths" class="seg" role="radiogroup" aria-labelledby="h-len"></div></section>
+      <section aria-labelledby="h-fmt"><h3 id="h-fmt" data-t="format"></h3><div id="formats" class="seg shapes" role="radiogroup" aria-labelledby="h-fmt"></div></section>
+    </div>
+    <section aria-labelledby="h-mus"><h3 id="h-mus" data-t="music"></h3><button class="row" id="music1"><svg><use href="#i-note"/></svg><span class="grow"></span><svg><use href="#i-fwd"/></svg></button></section>
+    <section><h3><label for="title1" data-t="title"></label></h3><input class="text" id="title1" maxlength="60" autocomplete="off" enterkeyhint="done" data-hint="titleHint"></section>
+  </div>
+  <footer class="foot"><button class="big" id="make" data-t="make"></button></footer>
+</main>
+
+<main id="making" class="screen">
+  <div class="slicer" aria-hidden="true"><div class="half"><canvas id="slice1" width="270" height="270"></canvas></div><div class="half"><canvas id="slice2" width="270" height="270"></canvas></div></div>
+  <p id="making-text" role="status"></p>
+  <progress id="making-bar" max="1" value="0" aria-labelledby="making-text"></progress>
+  <button class="plain light" id="making-cancel" data-t="cancel"></button>
+</main>
+
+<main id="edit" class="screen">
+  <header class="bar"><button class="icon" id="editback" data-label="back"><svg><use href="#i-back"/></svg></button><h2 id="summary"></h2><button class="icon" id="undo" data-label="undo" disabled><svg><use href="#i-undo"/></svg></button></header>
+  <div class="stagewrap">
+    <div class="stage" id="stage"><canvas id="view" width="360" height="640"></canvas><button id="play" class="playbtn" data-label="play"><svg><use href="#i-play"/></svg></button></div>
+    <div class="transport"><button class="icon small" id="play2" data-label="play"><svg><use href="#i-play"/></svg></button><input type="range" id="seek" min="0" max="1" step="0.01" value="0" data-label="position"><output id="clock">0:00</output></div>
+  </div>
+  <div class="controls">
+    <div class="strip" id="strip" role="listbox" aria-orientation="horizontal" data-label="moments"></div>
+    <div class="tools" id="tools" hidden>
+      <button data-act="left"><svg><use href="#i-back"/></svg><span data-t="left"></span></button>
+      <button data-act="right"><svg><use href="#i-fwd"/></svg><span data-t="right"></span></button>
+      <button data-act="shorter"><svg><use href="#i-less"/></svg><span data-t="shorter"></span></button>
+      <button data-act="longer"><svg><use href="#i-more"/></svg><span data-t="longer"></span></button>
+      <button data-act="replace"><svg><use href="#i-swap"/></svg><span data-t="replace"></span></button>
+      <button data-act="remove"><svg><use href="#i-bin"/></svg><span data-t="remove"></span></button>
+    </div>
+    <p class="note" id="note"></p>
+    <div class="trio">
+      <button id="again"><svg><use href="#i-dice"/></svg><span data-t="again"></span></button>
+      <button id="music2"><svg><use href="#i-note"/></svg><span data-t="music"></span></button>
+      <button id="lookbtn"><svg><use href="#i-drop"/></svg><span data-t="look_btn"></span></button>
+    </div>
+    <button class="big" id="save"><svg><use href="#i-down"/></svg><span data-t="save"></span></button>
+  </div>
+</main>
+
+<dialog id="d-music" aria-labelledby="dm-t"><header><h2 id="dm-t" data-t="music"></h2><button class="icon" data-close data-label="close"><svg><use href="#i-x"/></svg></button></header>
+  <div class="body"><div id="tracks" class="tracks" role="radiogroup" aria-labelledby="dm-t"></div>
+  <p class="soft" data-t="m_rights"></p>
+  <div id="mixbox"><h3><label for="mix" data-t="mixLabel"></label></h3><input type="range" id="mix" min="0" max="100" step="5"><div class="ends"><span data-t="mixClips"></span><span data-t="mixMusic"></span></div></div></div>
+</dialog>
+
+<dialog id="d-look" aria-labelledby="dl-t"><header><h2 id="dl-t" data-t="look_btn"></h2><button class="icon" data-close data-label="close"><svg><use href="#i-x"/></svg></button></header>
+  <div class="body"><h3 id="h-look" data-t="look"></h3><div id="looks" class="chips" role="radiogroup" aria-labelledby="h-look"></div>
+  <h3 id="h-fill" data-t="fill"></h3><div id="fills" class="chips" role="radiogroup" aria-labelledby="h-fill"></div>
+  <h3><label for="title2" data-t="title"></label></h3><input class="text" id="title2" maxlength="60" autocomplete="off" enterkeyhint="done" data-hint="titleHint"></div>
+</dialog>
+
+<dialog id="d-replace" aria-labelledby="dr-t"><header><h2 id="dr-t" data-t="replaceTitle"></h2><button class="icon" data-close data-label="close"><svg><use href="#i-x"/></svg></button></header>
+  <div class="body"><p id="noalts" data-t="replaceNone" hidden></p><div id="alts" class="grid"></div></div>
+</dialog>
+
+<dialog id="d-export" aria-labelledby="de-t"><header><h2 id="de-t" data-t="save"></h2><button class="icon" data-close data-label="close"><svg><use href="#i-x"/></svg></button></header>
+  <div class="body" data-step="choose">
+    <div class="st-choose"><h3 id="h-q" data-t="quality"></h3><div id="qualities" class="seg" role="radiogroup" aria-labelledby="h-q"></div>
+      <p class="soft" id="esize"></p><p class="warn" id="enote" hidden></p><p class="warn" id="eerror" role="alert" hidden></p><button class="big" id="create" data-t="create"></button></div>
+    <div class="st-work"><div class="ring"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="52"/><circle cx="60" cy="60" r="52" id="ringp" pathLength="100"/></svg><strong id="epct">0%</strong></div>
+      <p id="eleft" class="soft"></p><p class="soft" data-t="keepOpen"></p><progress id="ebar" max="1" value="0" data-label="creating" class="sr"></progress><button class="second" id="ecancel" data-t="cancel"></button></div>
+    <div class="st-done"><video id="result" controls playsinline></video><p id="einfo"></p><p class="warn" id="ewebm" data-t="webmNote" hidden></p>
+      <button class="big" id="share"><svg><use href="#i-share"/></svg><span data-t="share"></span></button><a class="big" id="download"><svg><use href="#i-down"/></svg><span data-t="download"></span></a><button class="second" id="fresh" data-t="startOver"></button></div>
+  </div>
+</dialog>
+
+<dialog id="d-about" aria-labelledby="da-t"><header><h2 id="da-t" data-t="aboutT"></h2><button class="icon" data-close data-label="close"><svg><use href="#i-x"/></svg></button></header>
+  <div class="body prose"><p data-t="a1"></p><p data-t="a2"></p><p data-t="a3"></p><p><span data-t="a4"></span> <a href="https://github.com/vernetto/zaczac" data-t="source"></a>, <a href="licences.txt" data-t="licences"></a>.</p>
+  <button class="second" id="install" data-t="install" hidden></button></div>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<noscript>ZacZac needs JavaScript: it runs entirely in your browser.</noscript>
+</body>
+</html>

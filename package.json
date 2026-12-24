@@ -1,0 +1,22 @@
+{
+  "name": "zaczac",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Automatic video montage in the browser: free, open source, no uploads, no watermark.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "vendor": "node scripts/vendor.mjs",
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/serve.mjs",
+    "fixtures": "bash scripts/make-fixtures.sh",
+    "test": "node --test tests/unit/*.test.mjs",
+    "test:e2e": "node tests/e2e/run.mjs"
+  },
+  "devDependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^5.0.0",
+    "@mediabunny/aac-encoder": "1.66.8",
+    "mediabunny": "1.66.8",
+    "playwright-core": "^1.61.0"
+  }
+}

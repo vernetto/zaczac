@@ -1,0 +1,17 @@
+{
+  "name": "ZacZac: automatic video montage",
+  "short_name": "ZacZac",
+  "description": "Your videos, edited by themselves. On your device, free, open source, no logo.",
+  "id": "/",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#2333d9",
+  "theme_color": "#2333d9",
+  "categories": ["photo", "video", "multimedia"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
