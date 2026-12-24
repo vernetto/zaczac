@@ -131,6 +131,19 @@ test('blurry stretches do not count as material: shorter film, sharp moments onl
   for (const s of plan.segs) assert.ok(s.src > 7 && s.src + s.dur < 15, `${s.src}+${s.dur}`);
 });
 
+test('a long film never falls back on burnt or blurry stretches', () => {
+  const bad = (t) => t > 26 || (t > 8 && t < 11);
+  const v = video('v', 25, 35, (t) => (bad(t) ? { blur: 12, shift: t } : { shift: t }));
+  const w = video('w', 26, 17, (t) => ({ shift: t }));
+  for (const style of ['party', 'travel']) for (let seed = 1; seed < 6; seed++) {
+    const plan = makePlan({ items: [v, w], grid: steadyGrid(60 / 124, 70), target: 60, style, seed });
+    assert.ok(plan.duration > 25 && Math.max(...plan.segs.map((s) => s.dur)) < 5, `${plan.duration}: ${plan.segs.map((s) => s.dur.toFixed(1))}`);
+    let spoiled = 0;
+    for (const s of plan.segs) if (s.item === 'v') for (let t = s.src; t < s.src + s.dur; t += 0.1) if (bad(t)) spoiled += 0.1;
+    assert.ok(spoiled < 1, `${style} ${seed}: ${spoiled.toFixed(1)} s of bad film; ${plan.segs.filter((s) => s.item === 'v').map((s) => `${s.src.toFixed(1)}+${s.dur.toFixed(1)}`)}; bad: ${v.samples.filter((s) => s.blurry).map((s) => s.t)}`);
+  }
+});
+
 test('story style prefers the part where somebody talks', () => {
   const v = video('v', 23, 20, (t) => ({ speech: t >= 12 && t < 18 ? 1 : 0 }));
   const plan = makePlan({ items: [v], grid: steadyGrid(0.5, 10), target: 4, style: 'story' });

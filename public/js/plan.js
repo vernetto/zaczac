@@ -121,6 +121,46 @@ export function goodRun(item) {
   return Math.min(best, item.dur);
 }
 
+const badShare = (item, t, len) => {
+  const inside = item.samples.filter((s) => s.t > t - 0.13 && s.t < t + len);
+  return inside.filter((s) => s.bad || s.blurry).length / Math.max(1, inside.length);
+};
+
+/** Stretches of a video without bad frames or scene changes: [{t, len}]. */
+export function goodSpans(item) {
+  const out = [];
+  let last = null;
+  for (const s of item.samples) {
+    if (s.bad || s.blurry) { last = null; continue; }
+    if (!last || s.cut || s.t - last.t - last.len > 0.15) out.push((last = { t: s.t, len: 0 }));
+    last.len = Math.min(s.t + 0.25, item.dur) - last.t;
+  }
+  return out.length ? out : [{ t: 0, len: item.dur }];
+}
+
+/** Spread moments of the given lengths over the good stretches, in order of time. */
+export function layInOrder(item, lens) {
+  const need = Math.min(...lens);
+  let spans = goodSpans(item).filter((s) => s.len >= need * 0.9);
+  if (!spans.length) spans = [goodSpans(item).reduce((a, b) => (b.len > a.len ? b : a))];
+  const total = spans.reduce((a, s) => a + s.len, 0);
+  const slack = (total - lens.reduce((a, b) => a + b, 0)) / lens.length;
+  let p = Math.max(0, slack / 2);
+  return lens.map((len) => {
+    // From "good time" to clip time, staying inside one stretch where it is long enough.
+    let q = clamp(p, 0, Math.max(0, total - len));
+    let k = 0;
+    while (k < spans.length - 1 && q >= spans[k].len) q -= spans[k++].len;
+    if (q + len > spans[k].len) {
+      const next = spans.findIndex((s, i) => i > k && s.len >= len);
+      if (spans[k].len >= len) q = spans[k].len - len;
+      else if (next >= 0) { k = next; q = 0; } else q = 0;
+    }
+    p += len + slack;
+    return { t: clamp(spans[k].t + q, 0, item.dur) };
+  });
+}
+
 /** The ranges of a video that were analysed (long clips are sampled in blocks). */
 function windows(item, len) {
   const out = [];
@@ -254,7 +294,14 @@ export function makePlan({ items, grid, target, style, seed = 1 }) {
     return { count, left };
   };
   let { count, left } = share();
-  for (let guard = 0; left > 0 && slots.length > 1 && guard < 40; guard++) {
+  while (left > 0 && slots.length > 1) {
+    if (avg() > S.cut * 1.6 && bars > 1) {
+      // Joining further would make endless moments: a shorter film is better.
+      bars--;
+      slots = makeSlots(bars * 4, grid, style, rand);
+      ({ count, left } = share());
+      continue;
+    }
     slots = shortenSlots(slots, slots.length - 1, rand);
     ({ count, left } = share());
   }
@@ -287,19 +334,22 @@ export function makePlan({ items, grid, target, style, seed = 1 }) {
     if (item.kind === 'photo') continue;
     const mine = segs.filter((s) => s.item === item.id);
     if (!mine.length) continue;
+    // More film than good material: trim the longest moments, a beat at a time, rather than repeat.
+    const good = Math.max(1, goodSpans(item).reduce((a, s) => a + s.len, 0));
+    while (mine.reduce((a, s) => a + len(s.beats), 0) > good + 0.25) {
+      const longest = mine.reduce((a, b) => (b.beats > a.beats ? b : a));
+      if (longest.beats < 2 || len(longest.beats - 1) < S.min) break;
+      longest.beats--;
+    }
     const need = Math.max(...mine.map((s) => len(s.beats)));
     let used = [];
     for (let k = 0; k < mine.length; k++) {
       const w = bestWindow(item, need, style, used, jitter);
-      if (!w) { used = null; break; }
+      if (!w || badShare(item, w.t, need) > 0.25) { used = null; break; }
       used.push({ t: w.t, len: need });
     }
-    // The clip is too full for free choice: lay the moments one after the other, evenly spaced.
-    if (!used) {
-      const slack = (item.dur - mine.reduce((a, s) => a + len(s.beats), 0)) / mine.length;
-      let t = slack / 2;
-      used = mine.map((s) => { const u = { t: clamp(t, 0, item.dur) }; t += len(s.beats) + slack; return u; });
-    }
+    // The clip is too full for free choice: lay the moments one after the other on its good parts.
+    if (!used) used = layInOrder(item, mine.map((s) => len(s.beats)));
     used.sort((a, b) => a.t - b.t);
     mine.forEach((s, k) => { s.src = used[k].t; });
   }

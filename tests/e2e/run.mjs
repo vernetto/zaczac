@@ -223,7 +223,7 @@ const scenarios = {
       await page.setInputFiles('#files', [asBuffer('p1.jpg', 'image/jpeg'), { name: 'broken.mp4', mimeType: 'video/mp4', buffer: Buffer.from('not a video') }, asBuffer('e-small.webm', 'video/webm')]);
       await analysed(page, 3);
       assert.equal(await page.locator('.tile.out').count(), 1);
-      assert.match(await page.textContent('#toast'), /broken\.mp4/);
+      await page.waitForFunction(() => /broken\.mp4/.test(document.querySelector('#toast').textContent), null, { timeout: 15000 });
       const wide = () => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert.ok((await wide()) <= 0, 'setup fits');
       await montage(page);
