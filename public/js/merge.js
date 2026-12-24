@@ -470,7 +470,13 @@ export function makeMerge(items, c = newChoices(), fps = 30) {
     // Neighbouring parts that stay are one passage: no needless cut.
     const pass = f.parts.filter((x) => x.on).reduce((l, x) => { if (l.length && x.a - l.at(-1).b < 0.021) l.at(-1).b = x.b; else l.push({ a: x.a, b: x.b }); return l; }, []);
     const gain = gainOf(item, pass);
-    for (const x of pass) segs.push({ id: `${f.id}-${x.a.toFixed(2)}`, item: f.id, kind: 'video', src: x.a, dur: Math.max(2, Math.round((x.b - x.a) * fps + 0.01)) / fps, gain });
+    for (const x of pass) {
+      const src = onFrame(item, x.a);
+      const n = Math.round((x.b - src) * fps + 0.01);
+      // Whole frames, without stepping on the word that comes next.
+      const frames = [n, n - 1, n + 1].find((k) => isSafeCut(item, src + k / fps)) ?? n;
+      segs.push({ id: `${f.id}-${x.a.toFixed(2)}`, item: f.id, kind: 'video', src, dur: Math.max(2, frames) / fps, gain });
+    }
   }
 
   let t = 0;
@@ -499,6 +505,12 @@ export function makeMerge(items, c = newChoices(), fps = 30) {
     // The music does not come up between two sentences.
     .reduce((l, v) => { if (l.length && v.a - l.at(-1).b < 1.6) l.at(-1).b = Math.max(l.at(-1).b, v.b); else l.push({ ...v }); return l; }, []);
   return { mode: 'merge', segs, files, talk, duration: Math.round(t * fps) / fps, target: c.target, all: c.all, tight, desperate, fps };
+}
+
+/** Start exactly on a picture of the clip: otherwise it would show up to a frame later than its sound. */
+function onFrame(item, t) {
+  const r = Math.round(t * item.fps) / item.fps;
+  return Number.isFinite(r) && isSafeCut(item, r) ? r : t;
 }
 
 /** Does the film move to another place or time between these two passages? */

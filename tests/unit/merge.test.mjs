@@ -21,6 +21,7 @@ function coherent(m, items) {
   for (const s of m.segs) {
     const it = items.find((i) => i.id === s.item);
     if (it.kind === 'photo') continue;
+    assert.ok(s.src === 0 || Math.abs(s.src * it.fps - Math.round(s.src * it.fps)) < 1e-6, 'starts on a picture');
     assert.ok(isSafeCut(it, s.src), `${s.item} starts inside a word at ${s.src}`);
     assert.ok(isSafeCut(it, s.src + s.dur) || s.src + s.dur > it.dur - 0.05, `${s.item} ends inside a word at ${s.src + s.dur}`);
   }

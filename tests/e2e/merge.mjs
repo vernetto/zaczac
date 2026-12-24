@@ -69,15 +69,13 @@ export function checkMerge(file, p, { music = false } = {}) {
 
   // Clip 5 flashes and beeps every ten seconds.
   const drift = [];
+  // Instants at which the corner turns white, from the time written on each frame.
+  const flashes = p.segs.some((x) => p.items[x.item].name.startsWith('IMG_0003')) ? whiteCorner(file) : [];
   for (const s of p.segs.filter((x) => p.items[x.item].name.startsWith('IMG_0003'))) {
     for (let k = Math.ceil((s.src + 0.5) / 10) * 10; k < s.src + s.dur - 1; k += 10) {
       const t = s.start + k - s.src;
-      // Half a frame early, so that the first picture read is surely the wanted one.
-      const n0 = Math.floor((t - 0.4) * p.fps);
-      const px = ff(['-ss', String((n0 - 0.5) / p.fps), '-t', '0.8', '-copyts', '-i', file, '-vf', `crop=${n8(W * 0.09)}:${n8(H * 0.16)}:8:8,scale=1:1`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
-      const first = [...px].findIndex((v) => v > 215);
-      assert.ok(first >= 0, `no flash near ${t.toFixed(1)} s`);
-      const seen = (n0 + first) / p.fps;
+      const seen = flashes.find((x) => Math.abs(x - t) < 0.3);
+      assert.ok(seen !== undefined, `no flash near ${t.toFixed(1)} s`);
       // Onset of the beep: energy at 2500 Hz in 5 ms windows.
       let heard = null;
       for (let x = t - 0.4; x < t + 0.4 && heard === null; x += 0.0025) {
@@ -94,4 +92,9 @@ export function checkMerge(file, p, { music = false } = {}) {
   if (drift.length) assert.ok(drift.every((d) => Math.abs(d) <= 35), `sound against picture, ms: ${drift}`);
   return `${p.segs.length} passages, ${f.duration.toFixed(1)} s, ${looked} frames as in the originals, loudness ${lufs.map((x) => x.toFixed(0)).join('/')} LUFS${drift.length ? `, sound within ${Math.min(...drift)}..${Math.max(...drift)} ms of the picture in ${drift.length} points` : ''}`;
 }
-const n8 = (x) => Math.round(x / 8) * 8;
+
+function whiteCorner(file) {
+  const log = execFileSync('ffprobe', ['-v', 'error', '-f', 'lavfi', '-i', `movie=${file},crop=64:64:8:8,signalstats`, '-show_entries', 'frame=pts_time:frame_tags=lavfi.signalstats.YAVG', '-of', 'csv=p=0'], { maxBuffer: 1e9 }).toString();
+  const all = log.trim().split('\n').map((l) => l.split(',').map(Number));
+  return all.filter(([, y], i) => y > 215 && !(all[i - 1]?.[1] > 215)).map(([t]) => t);
+}
