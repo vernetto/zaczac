@@ -5,6 +5,7 @@ import { mediabunny } from './media.js';
 import { Renderer } from './render.js';
 import { Player } from './player.js';
 import { Cancelled } from './util.js';
+import { FileParts } from './parts.js';
 
 const FPS = 30;
 const RECORD_TYPES = [
@@ -19,7 +20,7 @@ export async function capabilities(W = 1080, H = 1920) {
       const M = await mediabunny();
       const opt = { width: W, height: H, bitrate: bitrate(W, H) };
       if (await M.canEncodeVideo('avc', opt)) {
-        const native = await M.canEncodeAudio('aac', { numberOfChannels: 2, sampleRate: 48000, bitrate: 160000 }).catch(() => false);
+        const native = await nativeAac(M);
         return { way: 'encode', ext: 'mp4', video: 'avc', audio: 'aac', nativeAudio: native };
       }
       const video = await M.getFirstEncodableVideoCodec(['vp9', 'vp8'], opt);
@@ -33,7 +34,16 @@ export async function capabilities(W = 1080, H = 1920) {
   return { way: null };
 }
 
-const bitrate = (W, H) => Math.round(Math.max(2.5e6, W * H * FPS * 0.15));
+export const bitrate = (W, H) => Math.round(Math.max(2.5e6, W * H * FPS * 0.15));
+
+const nativeAac = (M) => M.canEncodeAudio('aac', { numberOfChannels: 2, sampleRate: 48000, bitrate: 160000 }).catch(() => false);
+
+async function useBundledAac() {
+  if (useBundledAac.done) return;
+  const { registerAacEncoder } = await import('../vendor/mediabunny-aac-encoder.min.mjs');
+  registerAacEncoder();
+  useBundledAac.done = true;
+}
 
 async function keepAwake() {
   let lock = null;
@@ -78,62 +88,150 @@ export async function exportFilm(o) {
 
 async function encode({ scene, sound, W, H, title, signal, onProgress = () => {} }, caps) {
   const M = await mediabunny();
-  if (caps.audio === 'aac' && !caps.nativeAudio) {
-    const { registerAacEncoder } = await import('../vendor/mediabunny-aac-encoder.min.mjs');
-    if (!encode.registered) { registerAacEncoder(); encode.registered = true; }
-  }
+  if (caps.audio === 'aac' && !caps.nativeAudio) await useBundledAac();
+  const fps = scene.plan.fps ?? FPS;
   const canvas = Object.assign(document.createElement('canvas'), { width: W, height: H });
   const ctx = canvas.getContext('2d', { alpha: false });
-  const target = new M.BufferTarget();
+  const total = Math.round(scene.plan.duration * fps);
+  // The file is written a few megabytes at a time, never held in memory whole.
+  const parts = new FileParts();
   const output = new M.Output({
-    format: caps.ext === 'mp4' ? new M.Mp4OutputFormat({ fastStart: 'in-memory' }) : new M.WebMOutputFormat(),
-    target,
+    format: caps.ext === 'mp4' ? new M.Mp4OutputFormat({ fastStart: 'reserve' }) : new M.WebMOutputFormat(),
+    target: new M.StreamTarget(parts.writable, { chunked: true, chunkSize: 4 << 20 }),
   });
   const video = new M.CanvasSource(canvas, { codec: caps.video, bitrate: bitrate(W, H), keyFrameInterval: 2 });
   const audio = new M.AudioBufferSource({ codec: caps.audio, bitrate: 160000 });
-  output.addVideoTrack(video, { frameRate: FPS });
-  output.addAudioTrack(audio);
+  output.addVideoTrack(video, { frameRate: fps, maximumPacketCount: total + 10 });
+  output.addAudioTrack(audio, { maximumPacketCount: audioPackets(scene.plan.duration) });
   if (title) output.setMetadataTags({ title });
   const renderer = new Renderer({ ...scene, W, H, live: false });
-  const total = Math.round(scene.plan.duration * FPS);
-  const rate = sound.rate;
-  let sent = 0;
-  const sendAudio = async (upTo) => {
-    const end = Math.min(sound.left.length, Math.round(upTo * rate));
-    while (sent < end) {
-      const n = Math.min(rate, end - sent);
-      const buf = new AudioBuffer({ length: n, numberOfChannels: 2, sampleRate: rate });
-      buf.copyToChannel(sound.left.subarray(sent, sent + n), 0);
-      buf.copyToChannel(sound.right.subarray(sent, sent + n), 1);
-      await audio.add(buf);
-      sent += n;
-    }
-  };
+  const sendAudio = audioSender(sound, audio);
   try {
     await output.start();
     const t0 = performance.now();
     for (let f = 0; f < total; f++) {
       if (signal?.aborted) throw new Cancelled();
-      const t = f / FPS;
+      const t = f / fps;
       if (f % 10 === 0) await renderer.tidy(t, 0);
       await renderer.draw(ctx, t);
-      await video.add(t, 1 / FPS);
-      if (f % FPS === 0) await sendAudio(t + 1);
+      await video.add(t, 1 / fps);
+      if (f % fps === 0) await sendAudio(t + 1);
       if (f % 3 === 0) {
         const p = (f + 1) / total;
         onProgress(p * 0.98, f > 15 ? ((performance.now() - t0) / 1000) * (1 / p - 1) : null);
         await new Promise((r) => setTimeout(r));
       }
     }
-    await sendAudio(total / FPS);
+    await sendAudio(total / fps);
     await output.finalize();
     onProgress(1, 0);
-    return { blob: new Blob([target.buffer], { type: `video/${caps.ext}` }), ext: caps.ext, way: 'encode', W, H };
+    return { blob: parts.blob(`video/${caps.ext}`), ext: caps.ext, way: 'encode', W, H };
   } catch (e) {
     await output.cancel().catch(() => {});
     throw e;
   } finally {
     await renderer.close();
+  }
+}
+
+/** Generous count of audio packets, to reserve room for their index. */
+const audioPackets = (sec) => Math.ceil((sec * 48000) / 1024 * 1.1) + 100;
+
+/** Feeds the encoder with the soundtrack up to a given second. */
+function audioSender(sound, audio) {
+  const { rate } = sound;
+  let sent = 0;
+  const add = async (left, right) => {
+    const buf = new AudioBuffer({ length: left.length, numberOfChannels: 2, sampleRate: rate });
+    buf.copyToChannel(left, 0);
+    buf.copyToChannel(right, 1);
+    await audio.add(buf);
+    sent += left.length;
+  };
+  return async (upTo) => {
+    const end = Math.min(Math.round(upTo * rate), sound.length ?? sound.left.length);
+    while (sent < end) {
+      let part = sound;
+      let from = sent;
+      if (sound.block) {
+        part = await sound.block(Math.floor(sent / (sound.size * rate)));
+        from = sent % (sound.size * rate);
+      }
+      const n = Math.min(rate, end - sent, part.left.length - from);
+      if (n <= 0) break;
+      await add(part.left.subarray(from, from + n), part.right.subarray(from, from + n));
+    }
+  };
+}
+
+/**
+ * Can these passages be joined by copying the pictures as they are? Only whole files from the same
+ * camera, one after the other: same codec, same settings, same size and rotation.
+ */
+export async function canCopy(plan, items) {
+  if (plan.mode !== 'merge' || !plan.segs.length || !('AudioEncoder' in window || 'WebAssembly' in window)) return false;
+  let first = null;
+  for (const s of plan.segs) {
+    const item = items.get(s.item);
+    const { media } = item;
+    if (s.kind !== 'video' || media.engine !== 'codecs' || s.src > 0.001 || s.src + s.dur < item.dur - 0.05) return false;
+    const c = await media.track.getDecoderConfig();
+    const codec = await media.track.getCodec();
+    if (!['avc', 'hevc'].includes(codec) || !c?.description) return false;
+    const d = c.description;
+    const bytes = ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : new Uint8Array(d);
+    const mark = JSON.stringify([codec, c.codec, c.codedWidth, c.codedHeight, await media.track.getRotation(), item.w, item.h, [...bytes]]);
+    first ??= mark;
+    if (mark !== first) return false;
+  }
+  return true;
+}
+
+/** Joins whole files without touching the pictures; only the sound is made again. */
+export async function copyFilm({ scene, sound, title, signal, onProgress = () => {} }) {
+  const M = await mediabunny();
+  const release = await keepAwake();
+  const { plan, items } = scene;
+  if (!(await nativeAac(M))) await useBundledAac();
+  const parts = new FileParts();
+  const sources = plan.segs.map((s) => items.get(s.item).media);
+  let count = 0;
+  for (const m of sources) count += Math.ceil(m.dur * m.fps * 1.3) + 100;
+  const output = new M.Output({ format: new M.Mp4OutputFormat({ fastStart: 'reserve' }), target: new M.StreamTarget(parts.writable, { chunked: true, chunkSize: 4 << 20 }) });
+  const video = new M.EncodedVideoPacketSource(await sources[0].track.getCodec());
+  const audio = new M.AudioBufferSource({ codec: 'aac', bitrate: 160000 });
+  output.addVideoTrack(video, { rotation: await sources[0].track.getRotation(), maximumPacketCount: count });
+  output.addAudioTrack(audio, { maximumPacketCount: audioPackets(plan.duration) });
+  if (title) output.setMetadataTags({ title });
+  const sendAudio = audioSender(sound, audio);
+  try {
+    await output.start();
+    const t0 = performance.now();
+    const meta = { decoderConfig: await sources[0].track.getDecoderConfig() };
+    let n = 0;
+    for (const [i, s] of plan.segs.entries()) {
+      const m = sources[i];
+      for await (const p of new M.EncodedPacketSink(m.track).packets()) {
+        if (signal?.aborted) throw new Cancelled();
+        const t = s.start + p.timestamp - m.t0;
+        await video.add(new M.EncodedPacket(p.data, p.type, Math.max(0, t), p.duration), n ? undefined : meta);
+        if (n++ % 30 === 0) {
+          await sendAudio(t + 1);
+          const done = Math.max(0.001, t / plan.duration);
+          onProgress(Math.min(0.98, done * 0.98), n > 30 ? ((performance.now() - t0) / 1000) * (1 / done - 1) : null);
+          await new Promise((r) => setTimeout(r));
+        }
+      }
+    }
+    await sendAudio(plan.duration);
+    await output.finalize();
+    onProgress(1, 0);
+    return { blob: parts.blob('video/mp4'), ext: 'mp4', way: 'copy', W: items.get(plan.segs[0].item).w, H: items.get(plan.segs[0].item).h };
+  } catch (e) {
+    await output.cancel().catch(() => {});
+    throw e;
+  } finally {
+    release();
   }
 }
 

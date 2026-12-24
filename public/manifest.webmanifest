@@ -1,7 +1,7 @@
 {
-  "name": "ZacZac: automatic video montage",
+  "name": "ZacZac: join videos intelligently",
   "short_name": "ZacZac",
-  "description": "Your videos, edited by themselves. On your device, free, open source, no logo.",
+  "description": "Many videos, one film: in order, without the useless parts. On your device, free, open source, no logo.",
   "id": "/",
   "start_url": "./",
   "scope": "./",

@@ -13,7 +13,8 @@ export const kindOf = (f) => (isVideo(f) ? 'video' : isPhoto(f) ? 'photo' : null
 export async function openMedia(file) {
   if (kindOf(file) === 'photo') {
     const bmp = await createImageBitmap(file);
-    const out = { kind: 'photo', file, w: bmp.width, h: bmp.height, dur: 0, date: (await exifDate(file)) || file.lastModified };
+    const taken = await exifDate(file);
+    const out = { kind: 'photo', file, w: bmp.width, h: bmp.height, dur: 0, date: taken || file.lastModified, dateFrom: taken ? 'inside' : 'file' };
     bmp.close();
     return out;
   }
@@ -33,13 +34,17 @@ async function openWithCodecs(file) {
   const dur = (await track.computeDuration()) - t0;
   if (!(dur > 0)) { input.dispose(); return null; }
   const tags = await input.getMetadataTags().catch(() => ({}));
-  const when = tags.date || tags.creationTime;
+  // Cameras without a clock write 1904 or 1970.
+  const when = [tags.date, tags.creationTime].find((d) => d?.getFullYear?.() > 1990);
+  // Frames per second: a hundred packets are enough to know.
+  const fps = await track.computePacketStats(100).then((p) => p.averagePacketRate).catch(() => 30);
   return {
     kind: 'video', engine: 'codecs', file, input, track, t0, dur,
     audio: await input.getPrimaryAudioTrack(),
     w: await track.getDisplayWidth(), h: await track.getDisplayHeight(),
-    // Cameras without a clock write 1904 or 1970.
-    date: when && when.getFullYear?.() > 1990 ? +when : file.lastModified,
+    fps: fps > 1 && fps < 500 ? fps : 30,
+    hdr: await track.hasHighDynamicRange().catch(() => false),
+    date: when ? +when : file.lastModified, dateFrom: when ? 'inside' : 'file',
   };
 }
 
@@ -53,7 +58,7 @@ async function openWithElement(file) {
     await once(v, 'seeked', 8000).catch(() => {});
     dur = Number.isFinite(v.duration) ? v.duration : v.currentTime;
   }
-  const out = { kind: 'video', engine: 'element', file, url, dur, w: v.videoWidth, h: v.videoHeight, date: file.lastModified, audio: true };
+  const out = { kind: 'video', engine: 'element', file, url, dur, w: v.videoWidth, h: v.videoHeight, fps: 30, date: file.lastModified, dateFrom: 'file', audio: true };
   closeVideo(v);
   if (!(dur > 0) || !out.w) { URL.revokeObjectURL(url); throw new Error('unreadable'); }
   return out;
@@ -114,6 +119,43 @@ class Queue {
     await this.tail?.catch(() => {});
     await this.free();
   }
+}
+
+/**
+ * Instants of a long clip to look at, about one every `step` seconds: on key frames where there are
+ * any close by, because those are read without decoding the frames before them.
+ */
+export async function lookTimes(media, from, to, step) {
+  const keys = [];
+  if (media.engine === 'codecs') {
+    try {
+      const { EncodedPacketSink } = await mediabunny();
+      const sink = new EncodedPacketSink(media.track);
+      const opt = { metadataOnly: true };
+      for (let p = await sink.getKeyPacket(media.t0 + from, opt); p && p.timestamp - media.t0 < to; p = await sink.getNextKeyPacket(p, opt)) keys.push(p.timestamp - media.t0);
+    } catch { /* regular intervals will do */ }
+  }
+  const out = [];
+  let k = 0;
+  for (let t = from; t < to; t = out.at(-1) + step) {
+    while (k + 1 < keys.length && Math.abs(keys[k + 1] - t) <= Math.abs(keys[k] - t)) k++;
+    const near = keys[k];
+    out.push(near !== undefined && Math.abs(near - t) < step * 0.5 && near >= from && !(near <= out.at(-1)) ? near : t);
+  }
+  return out;
+}
+
+/** Pictures at far-apart instants: [time, drawable or null]. */
+export async function* glimpses(media, times, { width, height }) {
+  if (media.engine === 'codecs') {
+    const { CanvasSink } = await mediabunny();
+    const sink = new CanvasSink(media.track, { width, height, fit: 'fill', poolSize: 2 });
+    let i = 0;
+    for await (const c of sink.canvasesAtTimestamps(times.map((t) => media.t0 + t + 0.0005))) yield [times[i++], c?.canvas ?? null];
+    return;
+  }
+  const f = new ElementFrames(media, false);
+  try { for (const t of times) yield [t, await f.at(t)]; } finally { await f.close(); }
 }
 
 class CodecFrames extends Queue {
@@ -212,13 +254,63 @@ async function wholeAudio(m) {
   return m.whole;
 }
 
+const PIECE = 60;
+/**
+ * The same for clips too long to be decoded whole: a minute at a time, two at most in memory.
+ * Each piece starts a little early, because a decoder needs a moment to settle.
+ */
+async function pieceOfAudio(m, k) {
+  m.pieces ??= new Map();
+  if (!m.pieces.has(k)) {
+    if (m.pieces.size > 1) m.pieces.delete(m.pieces.keys().next().value);
+    m.pieces.set(k, (async () => {
+      const { Conversion, Output, Mp4OutputFormat, WebMOutputFormat, BufferTarget, EncodedPacketSink } = await mediabunny();
+      const webm = ['opus', 'vorbis'].includes(await m.audio.getCodec());
+      const output = new Output({ format: webm ? new WebMOutputFormat() : new Mp4OutputFormat(), target: new BufferTarget() });
+      const start = Math.max(0, k * PIECE - 0.5);
+      // Packets are copied whole, so the piece really starts with the packet that contains `start`.
+      const packet = await new EncodedPacketSink(m.audio).getPacket(m.t0 + start, { metadataOnly: true });
+      const from = packet ? packet.timestamp - m.t0 : start;
+      const conv = await Conversion.init({ input: m.input, output, video: { discard: true }, trim: { start: Math.max(0, m.t0 + from), end: m.t0 + Math.min(m.dur, (k + 1) * PIECE + 0.2) }, showWarnings: false });
+      if (!conv.isValid) return null;
+      await conv.execute();
+      return { from, buffer: await audioCtx().decodeAudioData(output.target.buffer) };
+    })().catch(() => null));
+  }
+  return m.pieces.get(k);
+}
+
+async function longSound(m, start, dur) {
+  let left = null;
+  let right;
+  let rate;
+  let last = 0;
+  for (let k = Math.floor(start / PIECE); k * PIECE < start + dur; k++) {
+    const p = await pieceOfAudio(m, k);
+    if (!p) continue;
+    const b = p.buffer;
+    if (!left) { rate = b.sampleRate; left = new Float32Array(Math.round(dur * rate)); right = new Float32Array(left.length); }
+    const a = Math.max(start, k * PIECE);
+    const n = Math.round((Math.min(start + dur, (k + 1) * PIECE) - a) * rate);
+    const i = Math.round((a - p.from) * rate);
+    const at = Math.round((a - start) * rate);
+    last = Math.max(last, Math.min(left.length, at + Math.max(0, Math.min(n, b.length - i))));
+    left.set(b.getChannelData(0).subarray(i, i + n).subarray(0, left.length - at), at);
+    right.set(b.getChannelData(b.numberOfChannels > 1 ? 1 : 0).subarray(i, i + n).subarray(0, left.length - at), at);
+  }
+  return left && last ? { left, right, rate, first: 0, last } : null;
+}
+
 async function canStream(m) {
   if (m.engine !== 'codecs' || !m.audio) return false;
   m.streamable ??= await m.audio.canDecode().catch(() => false);
   return m.streamable;
 }
 
-/** Original stereo sound of [start, start+dur), or null if there is none. */
+/**
+ * Original stereo sound of [start, start+dur), or null if there is none. `first` and `last` say where,
+ * in samples, the track really has sound.
+ */
 export async function readSound(m, start, dur) {
   if (m.kind !== 'video' || !m.audio) return null;
   if (await canStream(m)) {
@@ -227,6 +319,8 @@ export async function readSound(m, start, dur) {
     let right;
     let rate;
     const a = m.t0 + start;
+    let first = Infinity;
+    let last = 0;
     try {
       for await (const { buffer, timestamp } of new AudioBufferSink(m.audio).buffers(a, a + dur)) {
         if (!left) {
@@ -239,11 +333,12 @@ export async function readSound(m, start, dur) {
         const at = Math.round((timestamp - a) * rate);
         const from = Math.max(0, -at);
         const to = Math.min(l.length, left.length - at);
-        if (to > from) { left.set(l.subarray(from, to), at + from); right.set(r.subarray(from, to), at + from); }
+        if (to > from) { first = Math.min(first, at + from); last = Math.max(last, at + to); left.set(l.subarray(from, to), at + from); right.set(r.subarray(from, to), at + from); }
       }
-    } catch { return left ? { left, right, rate } : null; }
-    return left ? { left, right, rate } : null;
+    } catch { /* what was read is good */ }
+    return left && last ? { left, right, rate, first, last } : null;
   }
+  if (m.dur > 200 && m.engine === 'codecs') return longSound(m, start, dur);
   const w = await wholeAudio(m);
   if (!w) return null;
   const rate = w.sampleRate;

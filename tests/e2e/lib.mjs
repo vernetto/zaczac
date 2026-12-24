@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 export const media = (n) => fileURLToPath(new URL(`../media/${n}`, import.meta.url));
 export const out = (n) => { const d = fileURLToPath(new URL('../out/', import.meta.url)); mkdirSync(d, { recursive: true }); return d + n; };
-export const ALL = readdirSync(media('')).filter((f) => !f.startsWith('song')).map(media);
+export const ALL = readdirSync(media('')).filter((f) => !/^(song|merge)/.test(f)).map(media);
 
 function browserPath() {
   if (process.env.CHROME) return process.env.CHROME;
@@ -36,18 +36,20 @@ export async function open(url, { width = 390, height = 844, without = [], lang 
   return { browser, page };
 }
 
-export async function analysed(page, n) {
+/** Wait for the analysis of n files, then choose the kind of film. */
+export async function analysed(page, n, mode = 'beat') {
   await page.waitForFunction((k) => document.querySelectorAll('.tile:not(.add)').length === k && !document.querySelector('.load')
-    && [...document.querySelectorAll('.tile:not(.add)')].every((x) => x.querySelector('img') || x.classList.contains('out')), n, { timeout: 90000 });
+    && [...document.querySelectorAll('.tile:not(.add)')].every((x) => x.querySelector('img') || x.classList.contains('out')), n, { timeout: 180000 });
+  await page.click(`#modes [data-v=${mode}]`);
 }
 
 export async function montage(page) {
   await page.click('#make');
-  await page.waitForSelector('[data-screen=edit]', { timeout: 60000 });
+  await page.waitForSelector('[data-screen=edit]', { timeout: 120000 });
 }
 
 export async function save(page, name, { quality = 720, timeout = 150000 } = {}) {
-  await page.click('#save');
+  await page.click((await page.getAttribute('body', 'data-mode')) === 'merge' ? '#save2' : '#save');
   await page.click(`#qualities [data-v="${quality}"]`);
   const t0 = Date.now();
   await page.click('#create');

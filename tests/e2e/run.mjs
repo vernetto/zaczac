@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { serve } from '../../scripts/serve.mjs';
 import { framing } from '../../public/js/render.js';
 import { analyzeBeats } from '../../public/js/beat.js';
+import { shaved, checkMerge, mergePlan, MERGE } from './merge.mjs';
 import { open, analysed, montage, save, probe, frame, sheet, media, out, ALL } from './lib.mjs';
 
 const asBuffer = (name, mimeType) => ({ name, mimeType, buffer: readFileSync(media(name)) });
@@ -239,6 +240,128 @@ const scenarios = {
       await page.waitForFunction(() => window.zaczac.player.t > 0.5, null, { timeout: 15000 });
       page.errors = page.errors.filter((e) => !/broken|ERR_INTERNET_DISCONNECTED/.test(e));
       return 'offline, broken file, cancel, 360 px';
+    } finally { this.errors = page.errors; await browser.close(); }
+  },
+
+  /** Several files of all kinds, one of over four minutes, joined into one film. */
+  async merge(url) {
+    const { browser, page } = await open(`${url}#test`, { width: 380, height: 800, lang: 'it-IT' });
+    try {
+      page.foreign.length = 0;
+      await page.setInputFiles('#files', MERGE);
+      await analysed(page, MERGE.length, 'merge');
+      await montage(page);
+      const p = await mergePlan(page);
+      assert.deepEqual(p.segs.map((s) => p.items[s.item].name).filter((n, i, l) => n !== l[i - 1]).map(shaved),
+        ['IMG_0107', 'IMG_0021', 'photo', 'IMG_0044', 'IMG_0002', 'IMG_0003'], 'story order, each file in one block');
+      const file = (n) => p.files.find((f) => p.items[f.id].name.startsWith(n));
+      const why = (n) => file(n).parts.filter((x) => x.why).map((x) => x.why).join();
+      assert.deepEqual([why('IMG_0107'), why('IMG_0021'), why('IMG_0044'), why('IMG_0002'), why('IMG_0003')], ['dark', 'shaky', '', 'still', 'dark']);
+      assert.deepEqual([file('copy').why, file('IMG_0090').why], ['duplicate', 'dark']);
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 0, 'fits');
+      await page.click('#play');
+      await page.waitForFunction(() => window.zaczac.player.t > 1.2, null, { timeout: 20000 });
+      assert.ok(await page.evaluate(async () => { const b = await window.zaczac.project.sound.block(0); return b.rate === 48000 && window.zaczac.player.nodes.size > 0; }), 'the preview has sound');
+      await page.click('#play');
+      const { file: f, seconds } = await save(page, 'merge', { quality: 720, timeout: 560000 });
+      const r = checkMerge(f, p);
+      assert.deepEqual(page.foreign, [], 'nothing is sent anywhere');
+      return `${r}; made in ${seconds.toFixed(0)} s`;
+    } finally { this.errors = page.errors; await browser.close(); }
+  },
+
+  /** The choices on the page of the merge: restore, remove, order, length, keep everything, undo. */
+  async choices(url) {
+    const { browser, page } = await open(`${url}#test`, { width: 380, height: 800 });
+    try {
+      const some = MERGE.filter((f) => /0107|copy|0021|0044|0002/.test(f));
+      await page.setInputFiles('#files', some);
+      // One button, without waiting and without choosing anything.
+      await montage(page);
+      const order = async () => { const p = await mergePlan(page); return p.files.map((f) => shaved(p.items[f.id].name)); };
+      const time = async () => (await mergePlan(page)).duration;
+      const settle = () => page.waitForTimeout(250);
+      const base = await time();
+      assert.deepEqual(await order(), ['IMG_0107', 'copy-of-107', 'IMG_0021', 'IMG_0044', 'IMG_0002']);
+      await page.click('.card:nth-child(1) .gone .mini-act');
+      await settle();
+      assert.ok((await time()) > base + 1.8, 'the dark start is back');
+      await page.click('#undo');
+      await settle();
+      assert.equal(await time(), base);
+      await page.click('.card:nth-child(2) .strong');
+      await settle();
+      assert.ok((await time()) > base + 12, 'the duplicate is back');
+      await page.click('#undo');
+      await page.click('.card:nth-child(4) [data-act=up]');
+      await settle();
+      assert.deepEqual((await order()).slice(2, 4), ['IMG_0044', 'IMG_0021']);
+      await page.click('#undo');
+      await settle();
+      // By dragging: the first card below the third.
+      await page.evaluate(() => scrollTo(0, 0));
+      const box = async (n) => page.locator(`.card:nth-child(${n})`).boundingBox();
+      const g = await page.locator('.card:nth-child(1) .grip').boundingBox();
+      const [one, two] = [await box(1), await box(2)];
+      await page.mouse.move(g.x + 10, g.y + 20);
+      await page.mouse.down();
+      await page.mouse.move(g.x + 10, g.y + 20 + two.height * 0.5 + one.height * 0.5 + 25, { steps: 8 });
+      await page.mouse.up();
+      await settle();
+      assert.deepEqual((await order()).slice(0, 2), ['copy-of-107', 'IMG_0107'], 'dragged');
+      await page.click('#undo');
+      await settle();
+      await page.click('#keeps2 [data-v=all]');
+      await settle();
+      const all = await mergePlan(page);
+      assert.ok(all.files.every((f) => f.on));
+      near(all.duration, Object.values(all.items).reduce((n, i) => n + i.dur, 0), 1.2, 'everything, in full');
+      await page.click('#keeps2 [data-v=clean]');
+      await page.click('#lenbtn');
+      await page.click('#mlengths2 [data-v="30"]');
+      await page.click('#d-length [data-close]');
+      await settle();
+      const t = await time();
+      assert.ok(t > 22 && t < 34, `about thirty seconds: ${t}`);
+      await page.click('#music4');
+      await page.click('#tracks [data-v=polaroid]');
+      await page.click('#d-music [data-close]');
+      await page.waitForFunction(() => window.zaczac.project.sound?.music, null, { timeout: 30000 });
+      const p = await mergePlan(page);
+      const { file } = await save(page, 'choices', { quality: 720, timeout: 240000 });
+      return checkMerge(file, p, { music: true });
+    } finally { this.errors = page.errors; await browser.close(); }
+  },
+
+  /** Files of the same camera, kept in full: the pictures are copied, not encoded again. */
+  async copy(url) {
+    const { browser, page } = await open(`${url}#test`);
+    try {
+      const two = ['same-camera-7.mp4', 'same-camera-8.mp4'].map((n) => media(`merge/${n}`));
+      await page.setInputFiles('#files', two);
+      await analysed(page, 2, 'merge');
+      await page.click('#keeps [data-v=all]');
+      await montage(page);
+      const { file, seconds } = await save(page, 'copy', { quality: 'copy' });
+      const f = probe(file);
+      near(f.duration, 12, 0.15, 'length');
+      const sum = (x) => execFileSync('ffmpeg', ['-v', 'error', '-i', x, '-map', '0:v', '-f', 'framemd5', '-']).toString().split('\n').filter((l) => l && l[0] !== '#').map((l) => l.split(',').at(-1).trim());
+      assert.deepEqual(sum(file), two.flatMap(sum), 'every picture is identical to the original');
+      return `${f.v.nb_read_frames} identical pictures, in ${seconds.toFixed(1)} s`;
+    } finally { this.errors = page.errors; await browser.close(); }
+  },
+
+  /** A long file in a browser without AudioDecoder (iPhones before iOS 26): sound a minute at a time. */
+  async longsound(url) {
+    const { browser, page } = await open(`${url}#test`, { without: ['AudioDecoder', 'AudioEncoder'] });
+    try {
+      await page.setInputFiles('#files', MERGE.filter((f) => /0003/.test(f)));
+      await analysed(page, 1, 'merge');
+      await montage(page);
+      const p = await mergePlan(page);
+      assert.equal(p.files[0].parts.filter((x) => x.why).length, 1);
+      const { file } = await save(page, 'longsound', { quality: 720, timeout: 560000 });
+      return checkMerge(file, p);
     } finally { this.errors = page.errors; await browser.close(); }
   },
 

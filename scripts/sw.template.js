@@ -3,10 +3,10 @@ const VERSION = '__VERSION__';
 const FILES = __FILES__;
 const CACHE = `zaczac-${VERSION}`;
 
-// The whole app is saved at the first visit. A new version is downloaded aside and takes over only
-// when the user accepts, so nobody loses a montage in progress and versions never mix.
+// The whole app is saved at the first visit. A new version is downloaded in full and then takes over
+// by itself; pages already open go on with the code they have loaded, and offer to open again.
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
@@ -14,7 +14,9 @@ self.addEventListener('activate', (e) => {
     await self.clients.claim();
   })());
 });
-self.addEventListener('message', (e) => { if (e.data === 'activate') self.skipWaiting(); });
+// Pages of version 1.0 send this when the user accepts the update, and wait for the takeover: it has
+// already happened, so open them again from here.
+self.addEventListener('message', (e) => { if (e.data === 'activate') e.waitUntil(self.skipWaiting().then(() => e.source.navigate(e.source.url))); });
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;

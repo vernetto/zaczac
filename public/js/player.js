@@ -11,6 +11,7 @@ export class Player {
     this.t = 0;
     this.playing = false;
     this.busy = Promise.resolve();
+    this.nodes = new Set();
   }
 
   /** @param {object} scene what Renderer needs, without canvas sizes */
@@ -27,10 +28,10 @@ export class Player {
     await this.paint();
   }
 
-  setSound({ left, right, rate }) {
-    this.buffer = new AudioBuffer({ length: Math.max(1, left.length), numberOfChannels: 2, sampleRate: rate });
-    this.buffer.copyToChannel(left, 0);
-    this.buffer.copyToChannel(right, 1);
+  /** @param {object} sound {left, right, rate}, or a FilmSound, which gives it a piece at a time */
+  setSound(sound) {
+    this.buffer = sound;
+    this.ready = null;
     if (this.playing) { const t = this.now(); this.stopSound(); this.startSound(t); }
   }
 
@@ -55,16 +56,45 @@ export class Player {
   startSound(t) {
     this.from = t;
     this.zero = this.ac.currentTime + 0.06;
-    if (!this.buffer) return;
-    this.node = new AudioBufferSourceNode(this.ac, { buffer: this.buffer });
-    this.node.connect(this.dest ?? this.ac.destination);
-    this.node.start(this.zero, t);
+    const s = this.buffer;
+    if (!s) return;
+    if (s.block) { this.feed(s, t, this.ready); return; }
+    this.emit(s, this.zero, t);
+  }
+
+  emit({ left, right, rate }, when, offset) {
+    if (offset * rate >= left.length) return;
+    const buffer = new AudioBuffer({ length: Math.max(1, left.length), numberOfChannels: 2, sampleRate: rate });
+    buffer.copyToChannel(left, 0);
+    buffer.copyToChannel(right, 1);
+    const node = new AudioBufferSourceNode(this.ac, { buffer });
+    node.connect(this.dest ?? this.ac.destination);
+    node.onended = () => this.nodes.delete(node);
+    node.start(when, offset);
+    this.nodes.add(node);
+  }
+
+  /** Keep a couple of pieces ahead of the playhead; pieces join sample by sample. */
+  async feed(s, t, ready) {
+    const { zero, from } = this;
+    const turn = (this.turn = Symbol('turn'));
+    for (let k = Math.floor(t / s.size); k * s.size < this.duration; k++) {
+      const b = ready && ready.k === k ? ready.b : await s.block(k).catch(() => null);
+      if (this.turn !== turn || !this.playing) return;
+      if (b) {
+        const at = zero + k * s.size - from;
+        const late = Math.max(0, this.ac.currentTime + 0.02 - at, from - k * s.size);
+        this.emit(b, at + late, late);
+      }
+      while (this.turn === turn && this.playing && this.ac.currentTime < zero + (k - 1) * s.size - from + 1) await new Promise((r) => setTimeout(r, 200));
+      if (this.turn !== turn || !this.playing) return;
+    }
   }
 
   stopSound() {
-    try { this.node?.stop(); } catch { /* not started */ }
-    this.node?.disconnect();
-    this.node = null;
+    this.turn = null;
+    for (const n of this.nodes) { try { n.stop(); } catch { /* not started */ } n.disconnect(); }
+    this.nodes.clear();
   }
 
   /** Must be called from a tap: browsers keep the sound locked until then. */
@@ -75,6 +105,12 @@ export class Player {
     if (this.t >= this.duration - 0.06) this.t = 0;
     this.playing = true;
     await this.paint();
+    // The first piece of sound must be there before the clock starts.
+    this.ready = null;
+    if (this.buffer?.block) {
+      const k = Math.floor(this.t / this.buffer.size);
+      this.ready = { k, b: await this.buffer.block(k).catch(() => null) };
+    }
     if (!this.playing) return;
     this.startSound(this.t);
     this.onState(true);

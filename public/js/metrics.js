@@ -62,6 +62,7 @@ export function frameMetrics(px, w, h, prev = null) {
   const TY = 5;
   const fine = new Float32Array(TX * TY * 2);
   const coarse = new Float32Array(TX * TY * 2);
+  const moved = new Float32Array(TX * TY);
   let fx = 0;
   let fy = 0;
   let fw = 0;
@@ -81,7 +82,7 @@ export function frameMetrics(px, w, h, prev = null) {
       coarse[t * 2] += h4 * h4;
       coarse[t * 2 + 1] += v4 * v4;
       let m = 0;
-      if (prev) { m = Math.abs(Y[i] - prev[i]); motion += m; }
+      if (prev) { m = Math.abs(Y[i] - prev[i]); motion += m; moved[t] += m; }
       const dx = x / w - 0.5;
       const dy = y / h - 0.5;
       const wgt = (Math.min(60, Math.abs(l1)) + Math.min(40, m) * 1.2 + (skin[i] ? 22 : 0)) * (1.15 - 1.2 * (dx * dx + dy * dy));
@@ -109,6 +110,8 @@ export function frameMetrics(px, w, h, prev = null) {
     sharp,
     flat: tiles.length === 0,
     motion: prev ? motion / ((w - 8) * (h - 8) * 255) : 0,
+    // The liveliest tile: a small figure crossing a still landscape is not "nothing happens".
+    peak: prev ? Math.max(...moved) / ((w / TX) * (h / TY) * 255) : 0,
     fx: fw ? clamp(fx / fw / w, 0, 1) : 0.5,
     fy: fw ? clamp(fy / fw / h, 0, 1) : 0.5,
     sig: { y: sig, c: chroma },

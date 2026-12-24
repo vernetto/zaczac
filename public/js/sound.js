@@ -62,6 +62,174 @@ export function soundProfile(mono, sampleRate) {
   return { loud, speech };
 }
 
+export const FINE = 0.02;
+
+/** One second-order filter; keeps its state between blocks. */
+function biquad(b0, b1, b2, a1, a2) {
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
+  return (x) => {
+    const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+    x2 = x1; x1 = x; y2 = y1; y1 = y;
+    return y;
+  };
+}
+
+/** The "K" weighting of ITU-R BS.1770: how loud a sound seems, not how much energy it has. */
+function kWeight(fs) {
+  let K = Math.tan((Math.PI * 1681.974450955533) / fs);
+  const Vh = 10 ** (3.999843853973347 / 20);
+  const Vb = Vh ** 0.4996667741545416;
+  let q = K / 0.7071752369554196;
+  let a0 = 1 + q + K * K;
+  const shelf = biquad((Vh + Vb * q + K * K) / a0, (2 * (K * K - Vh)) / a0, (Vh - Vb * q + K * K) / a0, (2 * (K * K - 1)) / a0, (1 - q + K * K) / a0);
+  K = Math.tan((Math.PI * 38.13547087602444) / fs);
+  q = K / 0.5003270373238773;
+  a0 = 1 + q + K * K;
+  const high = biquad(1, -2, 1, (2 * (K * K - 1)) / a0, (1 - q + K * K) / a0);
+  return (x) => high(shelf(x));
+}
+
+/**
+ * Follows the sound of a whole clip, however long, block after block: level and weighted power
+ * every 20 ms, speech every quarter of a second. Blocks must be consecutive and last a multiple of
+ * a quarter of a second.
+ */
+export class SoundTrace {
+  constructor(dur) {
+    this.level = new Float32Array(Math.ceil(dur / FINE));
+    this.power = new Float32Array(this.level.length);
+    this.speech = new Float32Array(Math.ceil(dur / STEP));
+    this.loud = new Float32Array(this.speech.length);
+  }
+
+  add({ left, right, rate }, start) {
+    if (this.rate !== rate) { this.rate = rate; this.k = [kWeight(rate), kWeight(rate)]; }
+    const step = Math.max(1, Math.round(rate / 16000));
+    const mono = new Float32Array(Math.floor(left.length / step));
+    for (let i = 0; i < mono.length; i++) {
+      let v = 0;
+      for (let j = 0; j < step; j++) v += left[i * step + j] + right[i * step + j];
+      mono[i] = v / (2 * step);
+    }
+    const first = Math.round(start / FINE);
+    const n = Math.round(left.length / rate / FINE);
+    const [kl, kr] = this.k;
+    for (let f = 0; f < n && first + f < this.level.length; f++) {
+      const a = Math.round(f * FINE * rate);
+      const b = Math.min(left.length, Math.round((f + 1) * FINE * rate));
+      let e = 0;
+      let p = 0;
+      for (let i = a; i < b; i++) {
+        const m = (left[i] + right[i]) / 2;
+        e += m * m;
+        p += kl(left[i]) ** 2 + kr(right[i]) ** 2;
+      }
+      this.level[first + f] = Math.sqrt(e / Math.max(1, b - a));
+      this.power[first + f] = p / Math.max(1, b - a);
+    }
+    const s = soundProfile(mono, rate / step);
+    const at = Math.round(start / STEP);
+    for (let i = 0; i < s.speech.length && at + i < this.speech.length; i++) { this.speech[at + i] = s.speech[i]; this.loud[at + i] = s.loud[i]; }
+  }
+}
+
+/** Loudness in LUFS of some stretches ([{a, b}] in seconds), with the gates of BS.1770. */
+export function loudness(power, spans) {
+  const blocks = [];
+  for (const { a, b } of spans) {
+    const end = Math.min(power.length, Math.round(b / FINE));
+    for (let i = Math.round(a / FINE); i + 20 <= end; i += 5) {
+      let p = 0;
+      for (let k = 0; k < 20; k++) p += power[i + k];
+      blocks.push(p / 20);
+    }
+  }
+  const lufs = (p) => -0.691 + 10 * Math.log10(p);
+  const avg = (l) => l.reduce((x, y) => x + y, 0) / l.length;
+  const heard = blocks.filter((p) => p > 0 && lufs(p) > -70);
+  if (!heard.length) return -Infinity;
+  const gate = lufs(avg(heard)) - 10;
+  return lufs(avg(heard.filter((p) => lufs(p) > gate)));
+}
+
+/** How far down the music goes at film time t: 1 = normal, `low` = somebody is speaking. */
+export function duckAt(t, talk, low = 0.3, down = 0.35, up = 0.9) {
+  let g = 1;
+  for (const { a, b } of talk) {
+    if (a - down > t) break;
+    if (t > b + up) continue;
+    g = Math.min(g, t < a ? low + ((a - t) / down) * (1 - low) : t > b ? low + ((t - b) / up) * (1 - low) : low);
+  }
+  return g;
+}
+
+/**
+ * A piece of the soundtrack of a merge: n samples from film time t0. Pieces computed one by one
+ * join without a seam, so a long film never has to be in memory in full.
+ * @param {object} o
+ * @param {{left,right,rate,from,at,src,dur,gain,fadeIn,fadeOut,tail}[]} o.clips `from`: clip time of
+ *   the first sample of left/right; `at`, `src`, `dur`: where the passage sits in film and clip;
+ *   `tail`: seconds that go on under the next passage while it fades in
+ * @param {{left,right,rate,gain}|null} o.music
+ * @param {{a,b}[]} o.talk speech, in film time
+ */
+export function mergeBlock({ t0, n, rate, clips, music = null, talk = [], duration, fade = 0.12 }) {
+  const L = new Float32Array(n);
+  const R = new Float32Array(n);
+  for (const c of clips) {
+    if (!c.left) continue;
+    const len = c.dur + c.tail;
+    const k = c.rate / rate;
+    const lo = c.first ?? 0;
+    const hi = (c.last ?? c.left.length) - 1;
+    const reach = Math.min(0.15 * c.rate, hi - lo);
+    const p0 = (c.src + t0 - c.at - c.from) * c.rate;
+    const i0 = Math.max(0, Math.ceil((c.at - t0) * rate));
+    const i1 = Math.min(n, Math.ceil((c.at + len - t0) * rate));
+    for (let i = i0; i < i1; i++) {
+      const x = t0 + i / rate - c.at;
+      // Equal power: two different sounds that cross keep the same loudness.
+      const f = Math.sin((Math.PI / 2) * Math.min(1, x / c.fadeIn, (len - x) / c.fadeOut)) * c.gain;
+      let p = p0 + i * k;
+      // Sound tracks often start late or end early by a few hundredths of a second: there the
+      // nearest instants are heard backwards, so that the background does not drop out at a join.
+      if (p < lo && lo - p < reach) p = 2 * lo - p; else if (p > hi && p - hi < reach) p = 2 * hi - p;
+      if (p < lo || p > hi) continue;
+      L[i] += hermite(c.left, p) * f;
+      R[i] += hermite(c.right, p) * f;
+    }
+  }
+  if (music) {
+    // The track goes round, crossing over itself for a second.
+    const cross = 1;
+    const loop = music.left.length / music.rate - cross;
+    let duck = 1;
+    for (let i = 0; i < n; i++) {
+      const t = t0 + i / rate;
+      if (i % 480 === 0) duck = duckAt(t, talk);
+      const p = t % loop;
+      const g = music.gain * duck * Math.min(1, t / 0.8, (duration - t) / 1.5);
+      const f = p < cross && t >= loop ? p / cross : 1;
+      L[i] += hermite(music.left, p * music.rate) * g * f;
+      R[i] += hermite(music.right, p * music.rate) * g * f;
+      if (f < 1) {
+        L[i] += hermite(music.left, (p + loop) * music.rate) * g * (1 - f);
+        R[i] += hermite(music.right, (p + loop) * music.rate) * g * (1 - f);
+      }
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const t = t0 + i / rate;
+    const f = Math.max(0, Math.min(1, t / 0.01, (duration - t) / fade));
+    L[i] = limit(L[i] * f);
+    R[i] = limit(R[i] * f);
+  }
+  return { left: L, right: R };
+}
+
 /** Read `channels` at `pos` (in samples, fractional) with cubic interpolation. */
 function hermite(x, pos) {
   const i = Math.floor(pos);

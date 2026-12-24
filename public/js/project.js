@@ -1,5 +1,7 @@
 // The montage being worked on: material, choices, plan, soundtrack.
 import { makePlan, layout, alternatives, STYLES, triage } from './plan.js';
+import { makeMerge, newChoices, naturalShape } from './merge.js';
+import { mergeBlock } from './sound.js';
 import { bestStart, songGrid, steadyGrid } from './beat.js';
 import { arrangement, TRACKS, SR } from './music.js';
 import { readSound, readSong } from './media.js';
@@ -44,10 +46,65 @@ export function run(job, args) {
   });
 }
 
+const JOIN = 0.04;
+
+/** The soundtrack of a merge, made on request in pieces of a few seconds. */
+export class FilmSound {
+  constructor(plan, items, music, level) {
+    Object.assign(this, { plan, items, music, level });
+    this.rate = SR;
+    this.size = 8;
+    this.length = Math.round(plan.duration * SR);
+    this.cache = new Map();
+  }
+
+  /** Stereo samples of the k-th piece. */
+  block(k) {
+    if (!this.cache.has(k)) {
+      if (this.cache.size > 2) this.cache.delete(this.cache.keys().next().value);
+      const job = this.make(k);
+      job.catch(() => this.cache.delete(k));
+      this.cache.set(k, job);
+    }
+    return this.cache.get(k);
+  }
+
+  async make(k) {
+    const { plan, items, rate, size } = this;
+    const t0 = k * size;
+    const n = Math.min(size * rate, this.length - t0 * rate);
+    const t1 = t0 + n / rate;
+    const clips = [];
+    for (const [i, s] of plan.segs.entries()) {
+      const next = plan.segs[i + 1];
+      // In a dissolve the passages already overlap; at a straight cut the old one goes on for an
+      // instant under the new one, so there is neither a click nor a hole.
+      const tail = !next || next.tdur ? 0 : JOIN;
+      if (s.start >= t1 || s.start + s.dur + tail <= t0) continue;
+      const { media, sound } = items.get(s.item);
+      if (!media.audio || !sound) continue;
+      const from = Math.max(0, s.src + Math.max(0, t0 - s.start) - 0.01);
+      const to = s.src + Math.min(s.dur + tail, t1 - s.start) + 0.01;
+      // On whole samples, so that pieces read one by one fall on the same grid.
+      const start = Math.floor(from * sound.rate) / sound.rate;
+      const snd = await readSound(media, start, to - start);
+      if (!snd) continue;
+      // Encoders let the very end of a track die away: do not rely on its last instants.
+      if (snd.last < snd.left.length - 2 && snd.last > 0.2 * snd.rate) snd.last -= Math.round(0.03 * snd.rate);
+      clips.push({ ...snd, from: start, at: s.start, src: s.src, dur: s.dur, gain: s.gain, tail, fadeIn: s.tdur || (i ? JOIN : 0.01), fadeOut: next?.tdur || JOIN });
+    }
+    const film = mergeBlock({ t0, n, rate, clips, talk: plan.talk, duration: plan.duration, music: this.music && { ...this.music, gain: this.music.gain * this.level } });
+    return { ...film, rate };
+  }
+}
+
 export class Project {
   constructor() {
+    // 'merge': files one after the other, whole and in order. 'beat': short moments on the music.
+    this.mode = 'merge';
+    this.choices = newChoices();
     this.items = [];
-    this.settings = { style: 'travel', length: 30, format: '9:16', title: '', music: 'auto', balance: null, look: 'auto', fill: 'auto' };
+    this.settings = { style: 'travel', length: 30, format: '9:16', mergeFormat: 'auto', mergeMusic: 'none', mergeLevel: 0.3, mergeLook: 'natural', title: '', music: 'auto', balance: null, look: 'auto', fill: 'auto' };
     this.song = null;
     this.seed = 1;
     this.plan = null;
@@ -55,14 +112,20 @@ export class Project {
     this.tracks = new Map();
   }
 
+  get merging() { return this.mode === 'merge'; }
+  /** Shape of the film: in a merge, unless chosen, the one of most of the material. */
+  get format() {
+    if (!this.merging) return this.settings.format;
+    return this.settings.mergeFormat === 'auto' ? this.shape?.format ?? '9:16' : this.settings.mergeFormat;
+  }
   get style() { return STYLES[this.settings.style]; }
-  get look() { return this.settings.look === 'auto' ? this.style.look : this.settings.look; }
+  get look() { if (this.merging) return this.settings.mergeLook; return this.settings.look === 'auto' ? this.style.look : this.settings.look; }
   get balance() { return this.settings.balance ?? this.style.balance; }
 
   /** 'none', 'song' or the id of a built-in track. */
   get music() {
-    const m = this.settings.music;
-    if (m === 'song') return this.song ? 'song' : this.style.music;
+    const m = this.merging ? this.settings.mergeMusic : this.settings.music;
+    if (m === 'song') return this.song ? 'song' : this.merging ? 'none' : this.style.music;
     return m === 'auto' ? this.style.music : m;
   }
 
@@ -95,7 +158,53 @@ export class Project {
     return this.plan;
   }
 
-  triage() { return triage(this.items); }
+  // ---------- merge ----------
+
+  merge(choices = this.choices) {
+    this.choices = choices;
+    const first = makeMerge(this.items, choices);
+    this.shape = naturalShape(this.items, first.files);
+    this.plan = this.shape.fps === first.fps ? first : makeMerge(this.items, choices, this.shape.fps);
+    this.plan.choices = choices;
+    return this.plan;
+  }
+
+  /** Same film with something changed in the choices. */
+  choose(change) { return this.merge({ ...this.choices, ...change }); }
+
+  /** Move a file so that it becomes the `to`-th. */
+  reorder(id, to) {
+    const order = this.plan.files.map((f) => f.id).filter((x) => x !== id);
+    order.splice(to, 0, id);
+    return this.choose({ order });
+  }
+
+  /** Put back (or take away again) one removed part. */
+  putBack(key, on) { return this.choose({ back: on ? [...this.choices.back, key] : this.choices.back.filter((k) => k !== key) }); }
+
+  /** 'in' = the whole file, in full; 'out' = none of it; null = as ZacZac decides. */
+  whole(id, how) {
+    const whole = { ...this.choices.whole };
+    if (how) whole[id] = how; else delete whole[id];
+    return this.choose({ whole });
+  }
+
+  /** The same film with straight cuts only, for joining files without encoding the pictures again. */
+  plainPlan() { return makeMerge(this.items, { ...this.choices, plain: true }, this.shape.fps); }
+
+  async mergeSound(plan = this.plan) {
+    const id = this.music;
+    let music = null;
+    if (id === 'song') music = this.song;
+    else if (id !== 'none') music = { ...(await this.track(id, 128)), rate: SR, gain: 1 };
+    return new FilmSound(plan, this.byId, music, this.settings.mergeLevel);
+  }
+
+  triage() {
+    if (!this.merging) return triage(this.items);
+    const { files } = makeMerge(this.items, { ...newChoices(), all: this.choices.all });
+    return { rejected: files.filter((f) => !f.on).map(({ id, why }) => ({ id, why })) };
+  }
 
   // ---------- manual changes: each one keeps the cuts on the beat ----------
 
@@ -128,7 +237,11 @@ export class Project {
   }
 
   /** Another version of the same moment list, or the saved one back. */
-  restore(plan) { this.plan = plan; this.seed = plan.seed; }
+  restore(plan) {
+    if (plan.mode === 'merge') { this.merge(plan.choices); return; }
+    this.plan = plan;
+    this.seed = plan.seed;
+  }
 
   // ---------- sound ----------
 
@@ -143,6 +256,7 @@ export class Project {
 
   /** Final stereo soundtrack of the current plan. */
   async soundtrack() {
+    if (this.plan.mode === 'merge') return this.mergeSound();
     const { plan, balance, grid } = this;
     const { duration } = plan;
     let music = null;

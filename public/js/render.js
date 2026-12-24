@@ -9,18 +9,19 @@ export const TITLE_FONT = '"Bricolage Grotesque Variable", system-ui, sans-serif
 /**
  * How a picture fills a frame of another shape.
  * crop: fill everything, keeping the subject; blur: show (nearly) all on a blurred background.
+ * `whole`: crop only a little, and otherwise show really all of it, as a merge should.
  * Returns the source rectangle and the destination rectangle.
  */
-export function framing(sw, sh, W, H, { fx = 0.5, fy = 0.5, fill = 'auto', zoom = 1, panX = 0, panY = 0 } = {}) {
+export function framing(sw, sh, W, H, { fx = 0.5, fy = 0.5, fill = 'auto', zoom = 1, panX = 0, panY = 0, whole = false } = {}) {
   const sa = sw / sh;
   const da = W / H;
   const kept = Math.min(sa / da, da / sa);
-  const crop = fill === 'crop' || (fill === 'auto' && kept >= 0.5);
+  const crop = fill === 'crop' || (fill === 'auto' && kept >= (whole ? 0.7 : 0.5));
   let dw = W;
   let dh = H;
   if (!crop) {
     // Enlarge beyond a plain fit, cutting a little of the long side, so the subject is not tiny.
-    const boost = Math.min(1 / kept, fill === 'blur' ? 1 : 1.5);
+    const boost = Math.min(1 / kept, fill === 'blur' || whole ? 1 : 1.5);
     if (sa > da) dh = Math.min(H, (W / sa) * boost); else dw = Math.min(W, H * sa * boost);
   }
   const ta = dw / dh;
@@ -48,7 +49,8 @@ const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width
 
 export class Renderer {
   /**
-   * @param {object} o plan, items (Map id -> item), grid, W, H, look, fill, title, pulse, live
+   * @param {object} o plan, items (Map id -> item), grid, W, H, look, fill, title, pulse, live.
+   *   A plan of merge.js (mode 'merge') has no beat, no closing fade and gentler framing.
    */
   constructor(o) {
     Object.assign(this, o);
@@ -119,6 +121,7 @@ export class Renderer {
     }
     this.grade(ctx, t);
     if (this.title) this.drawTitle(ctx, t);
+    if (plan.mode === 'merge') return;
     const end = plan.duration - t;
     const fade = Math.min(0.7, plan.duration / 8);
     if (end < fade) {
@@ -131,6 +134,7 @@ export class Renderer {
 
   layer(ctx, seg, src, t) {
     const { W, H } = this;
+    const merge = this.plan.mode === 'merge';
     if (!src) { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H); return; }
     const sw = src.videoWidth || src.width;
     const sh = src.videoHeight || src.height;
@@ -147,7 +151,7 @@ export class Renderer {
       panY = seg.kb.dy * 0.035 * (e - 0.5) * 2;
     }
     if (this.pulse) zoom *= 1 + 0.035 * this.pulse * this.beatPulse(t);
-    const r = framing(sw, sh, W, H, { fx: seg.fx, fy: seg.fy, fill: this.fill, zoom, panX, panY });
+    const r = framing(sw, sh, W, H, { fx: seg.fx, fy: seg.fy, fill: this.fill, zoom, panX, panY, whole: merge });
     if (!r.crop) {
       const cover = framing(sw, sh, W, H, { fx: seg.fx, fy: seg.fy, fill: 'crop', zoom: 1.1 });
       // Blur without ctx.filter, which Safari lacks: shrink, smear, enlarge.
@@ -176,6 +180,7 @@ export class Renderer {
     }
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(src, r.sx, r.sy, r.sw, r.sh, r.dx, r.dy, r.dw, r.dh);
+    if (merge) { this.match(ctx, seg.tone); return; }
     // Lift dark shots a little.
     const lift = clamp((0.34 - (seg.luma ?? 0.5)) * 2, 0, 0.5);
     if (lift > 0.02) {
@@ -184,6 +189,21 @@ export class Renderer {
       ctx.fillRect(0, 0, W, H);
       ctx.globalCompositeOperation = 'source-over';
     }
+  }
+
+  /** Multiply red, green and blue by `tone`, with blend modes only. */
+  match(ctx, tone) {
+    if (!tone) return;
+    const wash = (op, f) => {
+      const c = tone.map(f);
+      ctx.globalCompositeOperation = op;
+      ctx.fillStyle = `rgb(${c.join(',')})`;
+      ctx.fillRect(0, 0, this.W, this.H);
+    };
+    // Dividing by (1 - x) brightens, multiplying darkens.
+    if (tone.some((g) => g > 1)) wash('color-dodge', (g) => (g > 1 ? Math.round(255 * (1 - 1 / g)) : 0));
+    if (tone.some((g) => g < 1)) wash('multiply', (g) => (g < 1 ? Math.round(255 * g) : 255));
+    ctx.globalCompositeOperation = 'source-over';
   }
 
   /** 1 on the beat, falling to 0 before the next. */

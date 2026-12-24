@@ -1,15 +1,15 @@
 {
   "name": "zaczac",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Automatic video montage in the browser: free, open source, no uploads, no watermark.",
+  "description": "Joins videos intelligently, or cuts them to the beat, in the browser: free, open source, no uploads, no watermark.",
   "type": "module",
   "license": "MIT",
   "scripts": {
     "vendor": "node scripts/vendor.mjs",
     "build": "node scripts/build.mjs",
     "start": "node scripts/serve.mjs",
-    "fixtures": "bash scripts/make-fixtures.sh",
+    "fixtures": "bash scripts/make-fixtures.sh && bash scripts/make-merge-fixtures.sh",
     "test": "node --test tests/unit/*.test.mjs",
     "test:e2e": "node tests/e2e/run.mjs"
   },
